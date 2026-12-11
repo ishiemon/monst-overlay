@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>モンスト ルート相談 描画ツール</title>
+  <script type="module" crossorigin src="./assets/index-rYH_7mDk.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-mBJF-418.css">
+</head>
+<body>
+  <header>
+    <h1>モンスト ルート相談 描画ツール</h1>
+    <div class="invite-row">
+      <span>招待リンク:</span>
+      <span id="invite"></span>
+      <button type="button" id="copyInviteBtn">コピー</button>
+    </div>
+  </header>
+
+  <div id="toolbar" role="toolbar" aria-label="描画ツール" aria-controls="drawCanvas" focusgroup="toolbar wrap">
+    <div role="group" aria-label="色" class="tool-group">
+      <span>色:</span>
+      <span class="swatches" id="swatches"></span>
+      <input type="color" id="colorPicker" value="#ff5252" aria-label="カスタム色">
+    </div>
+    <span role="separator" aria-orientation="vertical"></span>
+    <div role="group" aria-label="道具" class="tool-group">
+      <span>道具:</span>
+      <button type="button" data-tool="line" class="tool" aria-pressed="true">線</button>
+      <button type="button" data-tool="arrow" class="tool" aria-pressed="false">矢印</button>
+      <button type="button" data-tool="circle" class="tool" aria-pressed="false">丸</button>
+    </div>
+    <span role="separator" aria-orientation="vertical"></span>
+    <div role="group" aria-label="編集" class="tool-group">
+      <button type="button" id="undoBtn">1つ戻し</button>
+      <button type="button" id="clearBtn">全消し</button>
+    </div>
+    <span role="separator" aria-orientation="vertical"></span>
+    <div role="group" aria-label="映像共有" class="tool-group">
+      <button type="button" id="captureBtn">画面を取り込む</button>
+    </div>
+    <span id="peerInfo" aria-live="polite">未入室</span>
+  </div>
+
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <div id="stage-wrap">
+    <div id="stage">
+      <video id="bgVideo" autoplay playsinline muted></video>
+      <canvas id="drawCanvas"></canvas>
+    </div>
+  </div>
+
+  <dialog id="gateDialog" class="gate-dialog" closedby="none" aria-labelledby="gateTitle">
+    <h1 id="gateTitle">合言葉を入力して入室</h1>
+    <p id="gateRoomInfo" class="gate-room-info"></p>
+    <p id="gateMessage" class="gate-message" aria-live="polite">この部屋に入るには合言葉が必要です。</p>
+    <form id="gateForm" novalidate>
+      <div class="gate-field">
+        <label for="passphraseInput">合言葉</label>
+        <div class="gate-input-row">
+          <input
+            id="passphraseInput"
+            name="passphrase"
+            type="password"
+            autocomplete="current-password"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="go"
+            required
+            autofocus
+            aria-invalid="false"
+            data-error="gateError"
+          >
+          <button
+            type="button"
+            id="togglePassphraseBtn"
+            aria-pressed="false"
+            aria-label="合言葉を表示する"
+          >表示</button>
+        </div>
+        <p id="gateError" class="gate-error" role="alert"></p>
+      </div>
+      <button type="submit" id="enterRoomBtn" class="gate-submit">入室する</button>
+    </form>
+  </dialog>
+
+</body>
+</html>
