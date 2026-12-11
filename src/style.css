@@ -1,0 +1,212 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: sans-serif;
+  background: #1c1c22;
+  color: #eee;
+  min-block-size: 100dvh;
+}
+
+header {
+  padding: 10px 14px;
+  background: #26262e;
+}
+
+header h1 {
+  font-size: 15px;
+  margin: 0 0 8px;
+  font-weight: normal;
+}
+
+.invite-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+#invite {
+  word-break: break-all;
+  color: #9ecbff;
+}
+
+#copyInviteBtn {
+  padding: 4px 10px;
+  min-inline-size: 24px;
+  min-block-size: 26px;
+  border: 1px solid #555;
+  border-radius: 6px;
+  background: #3a3a46;
+  color: #eee;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+#toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 14px;
+  background: #2e2e38;
+}
+
+.tool-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+[role="separator"] {
+  display: inline-block;
+  align-self: stretch;
+  min-block-size: 20px;
+  border-inline-start: 1px solid #555;
+  margin-inline: 2px;
+}
+
+#toolbar button {
+  padding: 6px 12px;
+  min-inline-size: 24px;
+  min-block-size: 32px;
+  border: 1px solid #555;
+  border-radius: 6px;
+  background: #3a3a46;
+  color: #eee;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+#toolbar button.tool[aria-pressed="true"] {
+  background: #4a6fa5;
+  border-color: #9ecbff;
+}
+
+#toolbar button:disabled,
+#toolbar button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.swatches {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+#toolbar button.swatch {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+
+#toolbar button.swatch[aria-pressed="true"] {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px #1c1c22 inset;
+}
+
+input[type="color"] {
+  inline-size: 40px;
+  block-size: 28px;
+  padding: 0;
+  border: 1px solid #555;
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+
+#peerInfo {
+  font-size: 12px;
+  color: #ccc;
+  margin-inline-start: auto;
+}
+
+#status {
+  font-size: 12px;
+  color: #bbb;
+  padding: 6px 14px;
+  min-block-size: 24px;
+}
+
+#stage-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+}
+
+#stage {
+  position: relative;
+  background: #000;
+  aspect-ratio: 9 / 16;
+  /* 大きさは fitStage() が映像の比率を保ったまま決める */
+}
+
+#stage video {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  background: #000;
+}
+
+#stage canvas {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+button:focus-visible,
+input[type="color"]:focus-visible {
+  outline: 2px solid #9ecbff;
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  #toolbar button:hover:not(:disabled),
+  #copyInviteBtn:hover {
+    filter: brightness(1.12);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #toolbar button,
+  #copyInviteBtn {
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+}
+
+@media (pointer: coarse) {
+  #toolbar button {
+    min-inline-size: 40px;
+    min-block-size: 40px;
+  }
+
+  #toolbar button.swatch {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+}
+
+@media (forced-colors: active) {
+  #toolbar button {
+    border-color: ButtonText;
+    color: ButtonText;
+    background: ButtonFace;
+  }
+
+  #toolbar button.tool[aria-pressed="true"],
+  #toolbar button.swatch[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+  }
+}

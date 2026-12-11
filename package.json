@@ -1,0 +1,18 @@
+{
+  "name": "monst-overlay",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "trystero": "^0.27.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

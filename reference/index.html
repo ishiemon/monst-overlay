@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>モンスト ルート相談 描画ツール v0</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: sans-serif; background: #1c1c22; color: #eee; }
+  header { padding: 10px 14px; background: #26262e; }
+  header h1 { font-size: 15px; margin: 0 0 8px; font-weight: normal; }
+  #invite { font-size: 12px; word-break: break-all; color: #9ecbff; }
+  #toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: 10px 14px; background: #2e2e38;
+  }
+  #toolbar button {
+    padding: 7px 12px; border: 1px solid #555; border-radius: 6px;
+    background: #3a3a46; color: #eee; cursor: pointer; font-size: 13px;
+  }
+  #toolbar button.active { background: #4a6fa5; border-color: #9ecbff; }
+  #toolbar button:disabled { opacity: 0.45; cursor: default; }
+  .swatches { display: inline-flex; gap: 5px; align-items: center; }
+  .swatch {
+    width: 22px; height: 22px; border-radius: 50%;
+    border: 2px solid transparent; cursor: pointer; padding: 0;
+  }
+  .swatch.selected { border-color: #fff; }
+  input[type="color"] { width: 40px; height: 28px; padding: 0; border: none; background: none; cursor: pointer; }
+  #status { font-size: 12px; color: #bbb; padding: 6px 14px; min-height: 18px; }
+  #stage-wrap { display: flex; justify-content: center; padding: 10px; }
+  #stage {
+    position: relative; background: #000;
+    /* 大きさは fitStage() が映像の比率を保ったまま決める */
+  }
+  #stage video {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: contain; background: #000;
+  }
+  #stage canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    touch-action: none; cursor: crosshair;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>モンスト ルート相談 描画ツール v0</h1>
+  <div>招待リンク: <span id="invite"></span></div>
+</header>
+
+<div id="toolbar">
+  <span>色:</span>
+  <span class="swatches" id="swatches"></span>
+  <input type="color" id="colorPicker" value="#ff5252">
+  <span>道具:</span>
+  <button data-tool="line" class="tool active">線</button>
+  <button data-tool="arrow" class="tool">矢印</button>
+  <button data-tool="circle" class="tool">丸</button>
+  <button id="undoBtn">1つ戻し</button>
+  <button id="clearBtn">全消し</button>
+  <button id="captureBtn">画面を取り込む</button>
+  <span id="peerInfo"></span>
+</div>
+<div id="status"></div>
+
+<div id="stage-wrap">
+  <div id="stage">
+    <video id="bgVideo" autoplay playsinline muted></video>
+    <canvas id="drawCanvas"></canvas>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+// ---------- 部屋と自分の ID ----------
+const params = new URLSearchParams(location.search);
+let roomId = params.get('room');
+if (!roomId) {
+  roomId = Math.random().toString(36).slice(2, 10);
+  params.set('room', roomId);
+  history.replaceState(null, '', location.pathname + '?' + params.toString());
+}
+document.getElementById('invite').textContent = location.href;
+
+// リロードしても同じIDを使い続ける。自分の線を消せる状態を保つため
+let userId = sessionStorage.getItem('monstOverlayUserId');
+if (!userId) {
+  userId = 'u' + Math.random().toString(36).slice(2, 10);
+  sessionStorage.setItem('monstOverlayUserId', userId);
+}
+
+// ---------- 状態 ----------
+let shapes = [];           // サーバーと同期する描画リスト
+let tool = 'line';
+let color = '#ff5252';
+const LINE_WIDTH = 0.006;  // 座標と同じく割合で持つ太さ
+let draft = null;          // 描画途中の形 { type, points } など
+
+const stage = document.getElementById('stage');
+const video = document.getElementById('bgVideo');
+const canvas = document.getElementById('drawCanvas');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const peerInfo = document.getElementById('peerInfo');
+
+function setStatus(text) { statusEl.textContent = text; }
+
+// ---------- WebSocket ----------
+const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+ws.addEventListener('open', () => {
+  ws.send(JSON.stringify({ type: 'join', room: roomId, userId }));
+  setStatus('入室しました');
+});
+ws.addEventListener('close', () => setStatus('サーバーとの接続が切れました'));
+ws.addEventListener('message', (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.type === 'init' || msg.type === 'state') {
+    shapes = msg.shapes || [];
+    redraw();
+  } else if (msg.type === 'add') {
+    if (!shapes.some((s) => s.id === msg.shape.id)) {
+      shapes.push(msg.shape);
+      redraw();
+    }
+  } else if (msg.type === 'peers') {
+    onPeers(msg.peers || []);
+  } else if (msg.type === 'offer' || msg.type === 'answer' || msg.type === 'ice') {
+    handleSignal(msg);
+  }
+});
+
+function sendWs(obj) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+}
+
+// ---------- 色 ----------
+const PRESETS = ['#ff5252', '#448aff', '#ffd740', '#69f0ae', '#ff4081', '#ffffff'];
+const swatchesEl = document.getElementById('swatches');
+const colorPicker = document.getElementById('colorPicker');
+for (const p of PRESETS) {
+  const b = document.createElement('button');
+  b.className = 'swatch' + (p === color ? ' selected' : '');
+  b.style.background = p;
+  b.addEventListener('click', () => setColor(p));
+  swatchesEl.appendChild(b);
+}
+colorPicker.addEventListener('input', () => setColor(colorPicker.value));
+function setColor(c) {
+  color = c;
+  colorPicker.value = c;
+  for (const el of swatchesEl.children) {
+    el.classList.toggle('selected', el.style.backgroundColor !== '' && rgbToHex(el.style.background) === c);
+  }
+}
+function rgbToHex(rgb) {
+  const m = rgb.match(/\d+/g);
+  if (!m) return rgb;
+  return '#' + m.slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+}
+
+// ---------- 道具 ----------
+for (const btn of document.querySelectorAll('.tool')) {
+  btn.addEventListener('click', () => {
+    tool = btn.dataset.tool;
+    for (const b of document.querySelectorAll('.tool')) b.classList.toggle('active', b === btn);
+  });
+}
+document.getElementById('undoBtn').addEventListener('click', () => sendWs({ type: 'undo' }));
+document.getElementById('clearBtn').addEventListener('click', () => sendWs({ type: 'clear' }));
+
+// ---------- 描画 ----------
+let stageAR = 9 / 16; // 映像の縦横比。映像が来るまではスマホ画面の比率
+function fitStage() {
+  const availW = Math.min(window.innerWidth * 0.96, 1200);
+  const availH = Math.min(window.innerHeight * 0.78, 900);
+  let w = Math.min(availW, availH * stageAR);
+  let h = w / stageAR;
+  if (h > availH) { h = availH; w = h * stageAR; }
+  stage.style.width = Math.round(w) + 'px';
+  stage.style.height = Math.round(h) + 'px';
+}
+function fitCanvas() {
+  fitStage();
+  const r = stage.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(r.width * dpr);
+  canvas.height = Math.round(r.height * dpr);
+  redraw();
+}
+window.addEventListener('resize', fitCanvas);
+
+function drawShape(c, s) {
+  c.strokeStyle = s.color;
+  c.lineWidth = Math.max(1, s.width * canvas.width);
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  const W = canvas.width, H = canvas.height;
+  if (s.type === 'line') {
+    if (!s.points || s.points.length < 2) return;
+    c.beginPath();
+    s.points.forEach(([x, y], i) => {
+      if (i === 0) c.moveTo(x * W, y * H); else c.lineTo(x * W, y * H);
+    });
+    c.stroke();
+  } else if (s.type === 'arrow') {
+    const [x1, y1] = s.start, [x2, y2] = s.end;
+    const px1 = x1 * W, py1 = y1 * H, px2 = x2 * W, py2 = y2 * H;
+    c.beginPath();
+    c.moveTo(px1, py1);
+    c.lineTo(px2, py2);
+    c.stroke();
+    const ang = Math.atan2(py2 - py1, px2 - px1);
+    const head = Math.max(10, s.width * canvas.width * 4);
+    c.beginPath();
+    c.moveTo(px2, py2);
+    c.lineTo(px2 - head * Math.cos(ang - Math.PI / 7), py2 - head * Math.sin(ang - Math.PI / 7));
+    c.moveTo(px2, py2);
+    c.lineTo(px2 - head * Math.cos(ang + Math.PI / 7), py2 - head * Math.sin(ang + Math.PI / 7));
+    c.stroke();
+  } else if (s.type === 'circle') {
+    const [x1, y1] = s.start, [x2, y2] = s.end;
+    c.beginPath();
+    c.ellipse(
+      ((x1 + x2) / 2) * W, ((y1 + y2) / 2) * H,
+      Math.abs(x2 - x1) / 2 * W, Math.abs(y2 - y1) / 2 * H,
+      0, 0, Math.PI * 2
+    );
+    c.stroke();
+  }
+}
+
+function redraw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (const s of shapes) drawShape(ctx, s);
+  if (draft) drawShape(ctx, draftToShape(draft));
+}
+
+function draftToShape(d) {
+  if (d.type === 'line') {
+    return { type: 'line', color, width: LINE_WIDTH, points: d.points };
+  }
+  return { type: d.type, color, width: LINE_WIDTH, start: d.start, end: d.end };
+}
+
+function stagePos(ev) {
+  const r = stage.getBoundingClientRect();
+  return [
+    Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)),
+    Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height)),
+  ];
+}
+
+canvas.addEventListener('pointerdown', (ev) => {
+  canvas.setPointerCapture(ev.pointerId);
+  const p = stagePos(ev);
+  if (tool === 'line') draft = { type: 'line', points: [p] };
+  else draft = { type: tool, start: p, end: p };
+  redraw();
+});
+canvas.addEventListener('pointermove', (ev) => {
+  if (!draft) return;
+  const p = stagePos(ev);
+  if (draft.type === 'line') draft.points.push(p);
+  else draft.end = p;
+  redraw();
+});
+canvas.addEventListener('pointerup', (ev) => {
+  if (!draft) return;
+  const d = draft;
+  draft = null;
+  const shape = draftToShape(d);
+  shape.id = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  // 線が点だけの場合は送らない
+  if (shape.type === 'line' && shape.points.length < 2) { redraw(); return; }
+  sendWs({ type: 'add', shape });
+  redraw();
+});
+canvas.addEventListener('pointercancel', () => { draft = null; redraw(); });
+
+// ---------- WebRTC ----------
+const ICE_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+let localStream = null;
+let captureId = null; // 取り込みの世代。取り込み直すたびに変えて、受け手に接続の作り直しを伝える
+const pcs = new Map(); // userId -> RTCPeerConnection
+
+function makePc(peerId) {
+  const pc = new RTCPeerConnection(ICE_CONFIG);
+  pc.addEventListener('icecandidate', (ev) => {
+    if (ev.candidate) {
+      sendWs({ type: 'ice', to: peerId, payload: ev.candidate.toJSON() });
+    }
+  });
+  pc.addEventListener('track', (ev) => {
+    if (ev.streams && ev.streams[0]) {
+      video.srcObject = ev.streams[0];
+      setStatus('映像を受信しています');
+      ev.track.addEventListener('ended', () => {
+        if (video.srcObject && video.srcObject.getTracks().every((t) => t.readyState === 'ended')) {
+          video.srcObject = null;
+          setStatus('映像が終わりました');
+        }
+      });
+    }
+  });
+  pcs.set(peerId, pc);
+  return pc;
+}
+
+function closeAllPcs() {
+  for (const pc of pcs.values()) pc.close();
+  pcs.clear();
+}
+
+async function callPeer(peerId) {
+  if (!localStream || pcs.has(peerId)) return;
+  const pc = makePc(peerId);
+  for (const track of localStream.getTracks()) pc.addTrack(track, localStream);
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  sendWs({ type: 'offer', to: peerId, captureId, payload: pc.localDescription });
+}
+
+async function handleSignal(msg) {
+  const from = msg.from;
+  if (msg.type === 'offer') {
+    let pc = pcs.get(from);
+    // 送り手が取り込み直していたら、古い接続は捨てて作り直す
+    if (pc && msg.captureId && pc._remoteCaptureId !== msg.captureId) {
+      pc.close();
+      pcs.delete(from);
+      pc = null;
+    }
+    if (!pc) pc = makePc(from);
+    pc._remoteCaptureId = msg.captureId || null;
+    await pc.setRemoteDescription(msg.payload);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    sendWs({ type: 'answer', to: from, payload: pc.localDescription });
+  } else if (msg.type === 'answer') {
+    const pc = pcs.get(from);
+    if (pc) await pc.setRemoteDescription(msg.payload);
+  } else if (msg.type === 'ice') {
+    const pc = pcs.get(from);
+    if (pc && msg.payload) {
+      try { await pc.addIceCandidate(msg.payload); } catch { /* 相手の再接続時などは無視 */ }
+    }
+  }
+}
+
+function onPeers(peers) {
+  const others = peers.filter((p) => p !== userId);
+  peerInfo.textContent = '参加者 ' + peers.length + '人';
+  // 切れた相手の接続を閉じる
+  for (const [peerId, pc] of [...pcs.entries()]) {
+    if (!others.includes(peerId)) {
+      pc.close();
+      pcs.delete(peerId);
+    }
+  }
+  // 取り込み中なら、新しく入った人へも映像を送る
+  if (localStream) {
+    for (const peerId of others) callPeer(peerId);
+  }
+}
+
+const captureBtn = document.getElementById('captureBtn');
+let startingCapture = false;
+
+function stopCapture() {
+  const wasLocal = localStream && video.srcObject === localStream;
+  if (localStream) {
+    for (const track of localStream.getTracks()) track.stop();
+    localStream = null;
+  }
+  captureId = null;
+  if (wasLocal) video.srcObject = null;
+  closeAllPcs();
+  captureBtn.textContent = '画面を取り込む';
+}
+
+async function startCapture() {
+  if (startingCapture) return;
+  startingCapture = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+  } catch {
+    setStatus('画面の取り込みがキャンセルされました');
+    startingCapture = false;
+    return;
+  }
+  startingCapture = false;
+  // 以前の取り込みが残っていたら片付けてから差し替える
+  if (localStream) {
+    for (const track of localStream.getTracks()) track.stop();
+  }
+  localStream = stream;
+  captureId = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  video.srcObject = localStream;
+  captureBtn.textContent = '取り込みを止める';
+  setStatus('画面を取り込み中です。他の参加者へ映像を送ります');
+  // 取り込み元の窓が閉じられたら、状態を片付けて取り込み直せるようにする
+  const vTrack = localStream.getVideoTracks()[0];
+  if (vTrack) {
+    vTrack.addEventListener('ended', () => {
+      if (localStream === stream) {
+        stopCapture();
+        setStatus('取り込み元の窓が閉じられたため取り込みが終わりました。もう一度押すと取り込み直せます');
+      }
+    });
+  }
+  // 接続を作り直して、全員へ新しい映像を送り直す
+  closeAllPcs();
+  sendWs({ type: 'join', room: roomId, userId }); // peers を取り直す
+}
+
+captureBtn.addEventListener('click', () => {
+  if (localStream) {
+    stopCapture();
+    setStatus('取り込みを止めました');
+  } else {
+    startCapture();
+  }
+});
+
+// 映像の実寸が分かったらステージの比率を合わせる
+video.addEventListener('loadedmetadata', () => {
+  if (video.videoWidth && video.videoHeight) {
+    stageAR = video.videoWidth / video.videoHeight;
+    fitCanvas();
+  }
+});
+
+fitCanvas();
+</script>
+</body>
+</html>
