@@ -211,18 +211,6 @@ function clearVideoIfMatches(targetStream) {
     video.srcObject = null;
     stageAR = DEFAULT_STAGE_AR;
     fitCanvas();
-
-// ---------- 起動時：合言葉ゲート表示・sessionStorage 復元 ----------
-gateRoomInfo.textContent = `部屋 ID: ${roomId}`;
-setStatus('合言葉の入力待ちです');
-updatePeerCount();
-gateDialog.showModal();
-
-const savedPassphrase = getSavedPassphrase(window.sessionStorage);
-if (savedPassphrase) {
-  passphraseInput.value = savedPassphrase;
-  attemptJoin(savedPassphrase, { fromSaved: true });
-}
   }
 }
 
@@ -580,18 +568,6 @@ function syncVideoAspectRatio() {
   if (video.videoWidth && video.videoHeight) {
     stageAR = video.videoWidth / video.videoHeight;
     fitCanvas();
-
-// ---------- 起動時：合言葉ゲート表示・sessionStorage 復元 ----------
-gateRoomInfo.textContent = `部屋 ID: ${roomId}`;
-setStatus('合言葉の入力待ちです');
-updatePeerCount();
-gateDialog.showModal();
-
-const savedPassphrase = getSavedPassphrase(window.sessionStorage);
-if (savedPassphrase) {
-  passphraseInput.value = savedPassphrase;
-  attemptJoin(savedPassphrase, { fromSaved: true });
-}
   }
 }
 
