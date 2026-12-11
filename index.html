@@ -38,7 +38,7 @@
     <div role="group" aria-label="映像共有" class="tool-group">
       <button type="button" id="captureBtn">画面を取り込む</button>
     </div>
-    <span id="peerInfo" aria-live="polite">参加者 1人</span>
+    <span id="peerInfo" aria-live="polite">未入室</span>
   </div>
 
   <div id="status" role="status" aria-live="polite"></div>
@@ -49,6 +49,41 @@
       <canvas id="drawCanvas"></canvas>
     </div>
   </div>
+
+  <dialog id="gateDialog" class="gate-dialog" closedby="none" aria-labelledby="gateTitle">
+    <h1 id="gateTitle">合言葉を入力して入室</h1>
+    <p id="gateRoomInfo" class="gate-room-info"></p>
+    <p id="gateMessage" class="gate-message" aria-live="polite">この部屋に入るには合言葉が必要です。</p>
+    <form id="gateForm" novalidate>
+      <div class="gate-field">
+        <label for="passphraseInput">合言葉</label>
+        <div class="gate-input-row">
+          <input
+            id="passphraseInput"
+            name="passphrase"
+            type="password"
+            autocomplete="current-password"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="go"
+            required
+            autofocus
+            aria-invalid="false"
+            data-error="gateError"
+          >
+          <button
+            type="button"
+            id="togglePassphraseBtn"
+            aria-pressed="false"
+            aria-label="合言葉を表示する"
+          >表示</button>
+        </div>
+        <p id="gateError" class="gate-error" role="alert"></p>
+      </div>
+      <button type="submit" id="enterRoomBtn" class="gate-submit">入室する</button>
+    </form>
+  </dialog>
 
   <script type="module" src="/src/main.js"></script>
 </body>

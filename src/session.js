@@ -1,4 +1,4 @@
-import { USER_ID_STORAGE_KEY } from './config.js';
+import { PASSPHRASE_STORAGE_KEY, USER_ID_STORAGE_KEY } from './config.js';
 
 const ALPHANUM = '0123456789abcdefghijklmnopqrstuvwxyz';
 
@@ -53,4 +53,57 @@ export function resolveRoomId(searchString) {
     return { roomId: existing.trim(), created: false };
   }
   return { roomId: generateRandomId('', 8), created: true };
+}
+
+/**
+ * sessionStorage 等から保存済みの合言葉を取得する。無ければ null を返す。
+ * @param {{ getItem?: (k: string) => string | null } | null | undefined} storage
+ * @param {string} [storageKey]
+ * @returns {string | null}
+ */
+export function getSavedPassphrase(storage, storageKey = PASSPHRASE_STORAGE_KEY) {
+  try {
+    const value = storage?.getItem?.(storageKey);
+    if (typeof value === 'string' && value.length > 0) {
+      return value;
+    }
+  } catch {
+    // ストレージアクセス制限時は未保存扱い
+  }
+  return null;
+}
+
+/**
+ * sessionStorage 等へ合言葉を保存する。
+ * @param {{ setItem?: (k: string, v: string) => void } | null | undefined} storage
+ * @param {string} passphrase
+ * @param {string} [storageKey]
+ * @returns {boolean}
+ */
+export function savePassphrase(storage, passphrase, storageKey = PASSPHRASE_STORAGE_KEY) {
+  if (typeof passphrase !== 'string' || passphrase.length === 0) {
+    return false;
+  }
+  try {
+    if (typeof storage?.setItem !== 'function') {
+      return false;
+    }
+    storage.setItem(storageKey, passphrase);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * sessionStorage 等に保存された合言葉を削除する。
+ * @param {{ removeItem?: (k: string) => void } | null | undefined} storage
+ * @param {string} [storageKey]
+ */
+export function clearPassphrase(storage, storageKey = PASSPHRASE_STORAGE_KEY) {
+  try {
+    storage?.removeItem?.(storageKey);
+  } catch {
+    // 無視
+  }
 }

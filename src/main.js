@@ -1,14 +1,25 @@
 import {
+  CREDENTIALS_ENDPOINT,
   DEFAULT_COLOR,
   DEFAULT_STAGE_AR,
   LINE_WIDTH,
   PRESET_COLORS,
   PRESET_COLOR_LABELS,
+  VIDEO_MAX_FPS,
 } from './config.js';
 import { createDrawingStore } from './drawingStore.js';
-import { generateRandomId, getOrCreateUserId, resolveRoomId } from './session.js';
+import {
+  clearPassphrase,
+  generateRandomId,
+  getOrCreateUserId,
+  getSavedPassphrase,
+  resolveRoomId,
+  savePassphrase,
+} from './session.js';
 import { computeStageSize, drawShape } from './canvasRenderer.js';
 import { createRoomClient } from './roomClient.js';
+import { buildRtcConfig, requestTurnCredentials } from './turnGate.js';
+import { applyVideoTrackFrameRateLimit, buildDisplayMediaConstraints } from './mediaConstraints.js';
 
 // ---------- 部屋と自分の ID ----------
 const { roomId, created: roomCreated } = resolveRoomId(window.location.search);
@@ -40,6 +51,14 @@ const stage = document.getElementById('stage');
 const video = document.getElementById('bgVideo');
 const canvas = document.getElementById('drawCanvas');
 const ctx = canvas.getContext('2d');
+const gateDialog = document.getElementById('gateDialog');
+const gateRoomInfo = document.getElementById('gateRoomInfo');
+const gateMessage = document.getElementById('gateMessage');
+const gateForm = document.getElementById('gateForm');
+const passphraseInput = document.getElementById('passphraseInput');
+const togglePassphraseBtn = document.getElementById('togglePassphraseBtn');
+const gateError = document.getElementById('gateError');
+const enterRoomBtn = document.getElementById('enterRoomBtn');
 
 function setStatus(text) {
   statusEl.textContent = text;
@@ -192,91 +211,226 @@ function clearVideoIfMatches(targetStream) {
     video.srcObject = null;
     stageAR = DEFAULT_STAGE_AR;
     fitCanvas();
+
+// ---------- 起動時：合言葉ゲート表示・sessionStorage 復元 ----------
+gateRoomInfo.textContent = `部屋 ID: ${roomId}`;
+setStatus('合言葉の入力待ちです');
+updatePeerCount();
+gateDialog.showModal();
+
+const savedPassphrase = getSavedPassphrase(window.sessionStorage);
+if (savedPassphrase) {
+  passphraseInput.value = savedPassphrase;
+  attemptJoin(savedPassphrase, { fromSaved: true });
+}
   }
 }
 
 function updatePeerCount() {
+  if (!roomClient) {
+    peerInfo.textContent = '未入室';
+    return;
+  }
   peerInfo.textContent = `参加者 ${roomClient.getPeerCount()}人`;
 }
 
 // ---------- Trystero ルーム通信 ----------
-const roomClient = createRoomClient({
-  roomId,
-  handlers: {
-    onPeerJoin(peerId) {
-      updatePeerCount();
-      setStatus('新しい参加者が入室しました');
-      // 後入室者へ現在の描画全量を送信する
-      roomClient.sendSync(drawingStore.getShapes(), peerId);
-      // 画面取り込み中なら、後入室者へも映像を送る
-      if (localStream) {
-        roomClient.addStream(localStream, peerId);
-      }
-    },
-    onPeerLeave(peerId) {
-      updatePeerCount();
-      if (remoteVideoPeerId === peerId && remoteStream) {
-        clearVideoIfMatches(remoteStream);
-        remoteStream = null;
-        remoteVideoPeerId = null;
-        setStatus('映像が終わりました');
-      }
-    },
-    onAdd(shape) {
-      if (drawingStore.add(shape)) {
-        redraw();
-      }
-    },
-    onUndo(senderUserId) {
-      if (drawingStore.undo(senderUserId)) {
-        redraw();
-      }
-    },
-    onClear(senderUserId) {
-      if (drawingStore.clear(senderUserId)) {
-        redraw();
-      }
-    },
-    onSync(incomingShapes) {
-      if (drawingStore.sync(incomingShapes)) {
-        redraw();
-      }
-    },
-    onPeerStream(stream, peerId) {
-      remoteStream = stream;
-      remoteVideoPeerId = peerId;
-      video.srcObject = stream;
-      setStatus('映像を受信しています');
+let roomClient = null;
+let joining = false;
 
-      const handleStreamEnd = () => {
-        const tracks = stream.getTracks();
-        if (tracks.length === 0 || tracks.every((t) => t.readyState === 'ended')) {
-          if (remoteStream === stream) {
-            remoteStream = null;
-            remoteVideoPeerId = null;
-          }
-          clearVideoIfMatches(stream);
+function enterRoom(iceServers) {
+  const rtcConfig = buildRtcConfig(iceServers);
+  roomClient = createRoomClient({
+    roomId,
+    rtcConfig,
+    handlers: {
+      onPeerJoin(peerId) {
+        updatePeerCount();
+        setStatus('新しい参加者が入室しました');
+        // 後入室者へ現在の描画全量を送信する
+        roomClient.sendSync(drawingStore.getShapes(), peerId);
+        // 画面取り込み中なら、後入室者へも映像を送る
+        if (localStream) {
+          roomClient.addStream(localStream, peerId);
+        }
+      },
+      onPeerLeave(peerId) {
+        updatePeerCount();
+        if (remoteVideoPeerId === peerId && remoteStream) {
+          clearVideoIfMatches(remoteStream);
+          remoteStream = null;
+          remoteVideoPeerId = null;
           setStatus('映像が終わりました');
         }
-      };
+      },
+      onAdd(shape) {
+        if (drawingStore.add(shape)) {
+          redraw();
+        }
+      },
+      onUndo(senderUserId) {
+        if (drawingStore.undo(senderUserId)) {
+          redraw();
+        }
+      },
+      onClear(senderUserId) {
+        if (drawingStore.clear(senderUserId)) {
+          redraw();
+        }
+      },
+      onSync(incomingShapes) {
+        if (drawingStore.sync(incomingShapes)) {
+          redraw();
+        }
+      },
+      onPeerStream(stream, peerId) {
+        remoteStream = stream;
+        remoteVideoPeerId = peerId;
+        video.srcObject = stream;
+        setStatus('映像を受信しています');
 
-      for (const track of stream.getTracks()) {
-        track.addEventListener('ended', handleStreamEnd);
-      }
-      stream.addEventListener('removetrack', handleStreamEnd);
+        const handleStreamEnd = () => {
+          const tracks = stream.getTracks();
+          if (tracks.length === 0 || tracks.every((t) => t.readyState === 'ended')) {
+            if (remoteStream === stream) {
+              remoteStream = null;
+              remoteVideoPeerId = null;
+            }
+            clearVideoIfMatches(stream);
+            setStatus('映像が終わりました');
+          }
+        };
+
+        for (const track of stream.getTracks()) {
+          track.addEventListener('ended', handleStreamEnd);
+        }
+        stream.addEventListener('removetrack', handleStreamEnd);
+      },
+      onError(error) {
+        console.warn('[roomClient] error:', error);
+        setStatus(`通信エラー: ${error.message || error.code || '接続を確認してください'}`);
+      },
     },
-    onError(error) {
-      console.warn('[roomClient] error:', error);
-      setStatus(`通信エラー: ${error.message || error.code || '接続を確認してください'}`);
-    },
-  },
+  });
+
+  setStatus(`部屋 ${roomId} に入室しました（TURN 中継対応で接続待機中）`);
+  updatePeerCount();
+  if (gateDialog.open) {
+    gateDialog.close();
+  }
+}
+
+// ---------- 合言葉ゲート UI ----------
+function setGateError(message) {
+  if (message) {
+    gateError.textContent = `エラー: ${message}`;
+    passphraseInput.setAttribute('aria-invalid', 'true');
+    passphraseInput.setAttribute('aria-describedby', 'gateError');
+  } else {
+    gateError.textContent = '';
+    passphraseInput.setAttribute('aria-invalid', 'false');
+    passphraseInput.removeAttribute('aria-describedby');
+  }
+}
+
+function setGateBusy(busy, message) {
+  passphraseInput.disabled = busy;
+  togglePassphraseBtn.disabled = busy;
+  enterRoomBtn.disabled = busy;
+  enterRoomBtn.textContent = busy ? '入室中…' : '入室する';
+  if (typeof message === 'string') {
+    gateMessage.textContent = message;
+  }
+}
+
+togglePassphraseBtn.addEventListener('click', () => {
+  const show = passphraseInput.type === 'password';
+  passphraseInput.type = show ? 'text' : 'password';
+  togglePassphraseBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
+  togglePassphraseBtn.setAttribute('aria-label', show ? '合言葉を隠す' : '合言葉を表示する');
+  togglePassphraseBtn.textContent = show ? '隠す' : '表示';
 });
 
-setStatus(`部屋 ${roomId} に入室しました（公開リレー経由で接続待機中）`);
-updatePeerCount();
+passphraseInput.addEventListener('input', () => {
+  if (gateError.textContent) {
+    setGateError('');
+  }
+});
+
+// 未入室のまま Escape 等でゲートが閉じられないようにする
+gateDialog.addEventListener('cancel', (ev) => {
+  if (!roomClient) {
+    ev.preventDefault();
+  }
+});
+
+gateDialog.addEventListener('close', () => {
+  if (!roomClient && !gateDialog.open) {
+    gateDialog.showModal();
+  }
+});
+
+async function attemptJoin(passphrase, { fromSaved = false } = {}) {
+  if (joining || roomClient) return;
+  setGateError('');
+
+  if (typeof passphrase !== 'string' || passphrase.trim().length === 0) {
+    setGateError('合言葉を入力してください。合言葉を入力して「入室する」を押してください。');
+    passphraseInput.focus();
+    return;
+  }
+
+  joining = true;
+  setGateBusy(
+    true,
+    fromSaved
+      ? '保存済みの合言葉で接続情報を取得しています…'
+      : '中継サーバーの接続情報を取得しています…',
+  );
+
+  const result = await requestTurnCredentials({
+    endpoint: CREDENTIALS_ENDPOINT,
+    passphrase,
+  });
+
+  joining = false;
+
+  if (result.ok) {
+    savePassphrase(window.sessionStorage, passphrase);
+    setGateBusy(false, '');
+    enterRoom(result.iceServers);
+    return;
+  }
+
+  // 失敗時は素通しで入室せず、理由と再試行の案内を画面に出す
+  setGateBusy(false, 'この部屋に入るには合言葉が必要です。');
+  if (result.code === 'unauthorized') {
+    clearPassphrase(window.sessionStorage);
+    if (fromSaved) {
+      passphraseInput.value = '';
+      setGateError(
+        '保存されていた合言葉が一致しませんでした。正しい合言葉を入力して、もう一度「入室する」を押してください。',
+      );
+    } else {
+      setGateError(`${result.reason}${result.retryHint}`);
+    }
+    passphraseInput.focus();
+    passphraseInput.select();
+    return;
+  }
+
+  setGateError(`${result.reason}${result.retryHint}`);
+  passphraseInput.focus();
+}
+
+gateForm.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  attemptJoin(passphraseInput.value, { fromSaved: false });
+});
 
 // ---------- ポインター描画 ----------
 canvas.addEventListener('pointerdown', (ev) => {
+  if (!roomClient) return;
   if (ev.button !== 0 && ev.pointerType === 'mouse') return;
   canvas.setPointerCapture(ev.pointerId);
   const p = stagePos(ev);
@@ -303,6 +457,10 @@ canvas.addEventListener('pointerup', () => {
   if (!draft) return;
   const completedDraft = draft;
   draft = null;
+  if (!roomClient) {
+    redraw();
+    return;
+  }
   const shape = draftToShape(completedDraft);
   if (shape.type === 'line' && shape.points.length < 2) {
     redraw();
@@ -324,6 +482,7 @@ canvas.addEventListener('pointercancel', () => {
 
 // ---------- 1つ戻し / 全消し ----------
 undoBtn.addEventListener('click', () => {
+  if (!roomClient) return;
   if (drawingStore.undo(userId)) {
     redraw();
     roomClient.sendUndo(userId);
@@ -331,6 +490,7 @@ undoBtn.addEventListener('click', () => {
 });
 
 clearBtn.addEventListener('click', () => {
+  if (!roomClient) return;
   if (drawingStore.clear(userId)) {
     redraw();
     roomClient.sendClear(userId);
@@ -341,7 +501,7 @@ clearBtn.addEventListener('click', () => {
 function stopCapture() {
   const prevStream = localStream;
   if (prevStream) {
-    roomClient.removeStream(prevStream);
+    roomClient?.removeStream(prevStream);
     for (const track of prevStream.getTracks()) {
       track.stop();
     }
@@ -352,7 +512,7 @@ function stopCapture() {
 }
 
 async function startCapture() {
-  if (startingCapture) return;
+  if (!roomClient || startingCapture) return;
   if (!navigator.mediaDevices?.getDisplayMedia) {
     setStatus('このブラウザは画面の取り込みに対応していません');
     return;
@@ -360,7 +520,9 @@ async function startCapture() {
   startingCapture = true;
   let stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    stream = await navigator.mediaDevices.getDisplayMedia(
+      buildDisplayMediaConstraints(VIDEO_MAX_FPS),
+    );
   } catch {
     setStatus('画面の取り込みがキャンセルされました');
     startingCapture = false;
@@ -386,12 +548,25 @@ async function startCapture() {
         setStatus('取り込み元の窓が閉じられたため取り込みが終わりました。もう一度押すと取り込み直せます');
       }
     });
+
+    const applyResult = await applyVideoTrackFrameRateLimit(vTrack, VIDEO_MAX_FPS);
+    if (!applyResult.applied && applyResult.error) {
+      console.warn(
+        '[capture] applyConstraints failed, continuing with browser default frameRate:',
+        applyResult.error,
+      );
+    }
+  }
+
+  if (localStream !== stream) {
+    return;
   }
 
   await roomClient.addStream(localStream);
 }
 
 captureBtn.addEventListener('click', () => {
+  if (!roomClient) return;
   if (localStream) {
     stopCapture();
     setStatus('取り込みを止めました');
@@ -405,6 +580,18 @@ function syncVideoAspectRatio() {
   if (video.videoWidth && video.videoHeight) {
     stageAR = video.videoWidth / video.videoHeight;
     fitCanvas();
+
+// ---------- 起動時：合言葉ゲート表示・sessionStorage 復元 ----------
+gateRoomInfo.textContent = `部屋 ID: ${roomId}`;
+setStatus('合言葉の入力待ちです');
+updatePeerCount();
+gateDialog.showModal();
+
+const savedPassphrase = getSavedPassphrase(window.sessionStorage);
+if (savedPassphrase) {
+  passphraseInput.value = savedPassphrase;
+  attemptJoin(savedPassphrase, { fromSaved: true });
+}
   }
 }
 
@@ -412,3 +599,15 @@ video.addEventListener('loadedmetadata', syncVideoAspectRatio);
 video.addEventListener('resize', syncVideoAspectRatio);
 
 fitCanvas();
+
+// ---------- 起動時：合言葉ゲート表示・sessionStorage 復元 ----------
+gateRoomInfo.textContent = `部屋 ID: ${roomId}`;
+setStatus('合言葉の入力待ちです');
+updatePeerCount();
+gateDialog.showModal();
+
+const savedPassphrase = getSavedPassphrase(window.sessionStorage);
+if (savedPassphrase) {
+  passphraseInput.value = savedPassphrase;
+  attemptJoin(savedPassphrase, { fromSaved: true });
+}
